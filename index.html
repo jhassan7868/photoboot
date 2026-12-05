@@ -34,6 +34,7 @@ footer{flex-wrap:wrap}
   <input id="caption" aria-label="Caption" placeholder="Caption, e.g. Party 2026" maxlength="40">
   <button id="mirror">Mirror: on</button>
   <button id="setup">QR setup</button>
+  <button id="drivesetup">Drive setup</button>
 </header>
 <main>
   <video id="video" class="mirror" autoplay playsinline muted></video>
@@ -41,6 +42,7 @@ footer{flex-wrap:wrap}
   <div id="count"></div>
   <div id="msg">Starting camera…</div>
 </main>
+<p id="drive" role="status" style="text-align:center;font-size:14px;opacity:.8"></p>
 <footer>
   <button class="big" id="shoot" disabled>Take photo</button>
   <button class="big" id="save" hidden>Share / Save</button>
@@ -126,6 +128,7 @@ async function shoot(){
   file=new File([blob],'photobooth-'+Date.now()+'.jpg',{type:'image/jpeg'});
   link=null;URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
   $('result').src=url;show(true);
+  if(driveUrl){queue.push(file);sendQueue()}
 }
 
 function show(done){
@@ -174,6 +177,39 @@ $('qrbtn').onclick=async()=>{
 $('close').onclick=()=>{$('share').hidden=true};
 $('setup').onclick=setup;
 $('print').onclick=()=>window.print();
+let driveUrl=store.get('drive'),sending=false;
+const queue=[];
+const note=t=>{$('drive').textContent=t};
+const idle=()=>note(driveUrl?'Photos are saved to the host\'s Google Drive':'');
+async function sendQueue(){
+  if(sending||!driveUrl)return;
+  sending=true;
+  try{
+    while(queue.length){
+      note('Saving to Google Drive… ('+queue.length+' waiting)');
+      const photo=queue[0];
+      const data=await new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result.split(',')[1]);f.onerror=no;f.readAsDataURL(photo)});
+      const res=await fetch(driveUrl,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({name:photo.name,data}),signal:AbortSignal.timeout(60000)});
+      const out=await res.json();
+      if(!out.ok)throw new Error(out.error);
+      queue.shift();
+    }
+    note('Saved to Google Drive ✓');
+  }catch(e){
+    note(queue.length+' photo(s) not saved to Drive yet. Retrying. Keep this page open.');
+  }
+  sending=false;
+}
+setInterval(()=>{if(queue.length)sendQueue()},20000);
+addEventListener('beforeunload',e=>{if(queue.length)e.preventDefault()});
+$('drivesetup').onclick=()=>{
+  const v=prompt('Google Apps Script web app link (ends in /exec). Leave empty to turn off.',driveUrl);
+  if(v===null)return;
+  const u=v.trim();
+  if(u&&!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u)){alert('That link should start with https://script.google.com/ and end in /exec');return}
+  driveUrl=u;store.set('drive',u);idle();sendQueue();
+};
+idle();
 $('shoot').onclick=shoot;
 $('again').onclick=()=>{msg.textContent='';show(false);video.play()};
 $('retry').onclick=()=>start();
