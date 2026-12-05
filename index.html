@@ -20,6 +20,10 @@ video{width:100%;height:100%}video.mirror{transform:scaleX(-1)}
 #msg{position:absolute;bottom:8px;background:#000c;padding:8px 14px;border-radius:10px;text-align:center}
 #msg:empty,[hidden]{display:none!important}
 footer{display:flex;gap:12px;justify-content:center;padding:14px 0}
+#share{position:fixed;inset:0;background:#000d;display:flex;flex-direction:column;gap:16px;align-items:center;justify-content:center;padding:24px;text-align:center}
+#qr{background:#fff;padding:20px;border-radius:12px}#qr:empty{display:none}
+footer{flex-wrap:wrap}
+@media print{@page{margin:8mm}body{background:#fff;display:block;height:auto;overflow:visible;padding:0}header,footer,#share,#flash,#msg,#count,video{display:none!important}main{display:block}#result{display:block;margin:auto;max-width:100%;max-height:250mm;border-radius:0;-webkit-print-color-adjust:exact}}
 </style>
 </head>
 <body>
@@ -29,6 +33,7 @@ footer{display:flex;gap:12px;justify-content:center;padding:14px 0}
   <select id="frame" aria-label="Frame"><option value="white">White frame</option><option value="pink">Party pink</option><option value="black">Black</option><option value="none">No frame</option></select>
   <input id="caption" aria-label="Caption" placeholder="Caption, e.g. Party 2026" maxlength="40">
   <button id="mirror">Mirror: on</button>
+  <button id="setup">QR setup</button>
 </header>
 <main>
   <video id="video" class="mirror" autoplay playsinline muted></video>
@@ -38,11 +43,19 @@ footer{display:flex;gap:12px;justify-content:center;padding:14px 0}
 </main>
 <footer>
   <button class="big" id="shoot" disabled>Take photo</button>
-  <button class="big" id="save" hidden>Save</button>
+  <button class="big" id="save" hidden>Share / Save</button>
+  <button class="big" id="print" hidden>Print</button>
+  <button class="big" id="qrbtn" hidden>QR code</button>
   <button id="again" hidden>New photo</button>
   <button id="retry" hidden>Try camera again</button>
 </footer>
+<div id="share" role="dialog" aria-label="QR code" hidden>
+  <p id="qrtext" role="status"></p>
+  <div id="qr"></div>
+  <button id="close">Close</button>
+</div>
 <div id="flash"></div>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const video=$('video'),msg=$('msg');
@@ -111,13 +124,13 @@ async function shoot(){
   if(shots.length<n)return;
   const blob=await new Promise(r=>compose(shots).toBlob(r,'image/jpeg',.92));
   file=new File([blob],'photobooth-'+Date.now()+'.jpg',{type:'image/jpeg'});
-  URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
+  link=null;URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
   $('result').src=url;show(true);
 }
 
 function show(done){
   $('result').hidden=!done;video.hidden=done;
-  $('save').hidden=$('again').hidden=!done;$('shoot').hidden=done;
+  $('save').hidden=$('print').hidden=$('qrbtn').hidden=$('again').hidden=!done;$('shoot').hidden=done;
   if(!done)$('shoot').disabled=stream?.getVideoTracks()[0]?.readyState!=='live';
 }
 
@@ -126,6 +139,41 @@ $('save').onclick=async()=>{
     try{await navigator.share({files:[file]})}catch(e){if(e.name!=='AbortError')msg.textContent='Could not save. Press and hold the photo instead.'}
   }else{const a=document.createElement('a');a.href=url;a.download=file.name;a.click()}
 };
+let link=null;
+const store={get(k){try{return localStorage.getItem(k)||''}catch(e){return ''}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+const cfg={cloud:store.get('cloud'),preset:store.get('preset')};
+function setup(){
+  for(const [k,label] of [['cloud','Cloudinary cloud name'],['preset','Cloudinary UNSIGNED upload preset name']]){
+    const v=prompt(label,cfg[k]);
+    if(v===null)return false;
+    cfg[k]=v.trim();store.set(k,cfg[k]);
+  }
+  link=null;return !!(cfg.cloud&&cfg.preset);
+}
+async function upload(photo){
+  const body=new FormData();body.append('file',photo);body.append('upload_preset',cfg.preset);
+  const res=await fetch('https://api.cloudinary.com/v1_1/'+encodeURIComponent(cfg.cloud)+'/image/upload',{method:'POST',body,signal:AbortSignal.timeout(30000)});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok||!data.secure_url)throw new Error(data.error?.message||'Upload error '+res.status);
+  return data.secure_url;
+}
+$('qrbtn').onclick=async()=>{
+  if(!(cfg.cloud&&cfg.preset)&&!setup())return;
+  $('share').hidden=false;$('qr').replaceChildren();
+  if(!window.QRCode){$('qrtext').textContent='QR tool did not load. Check the internet and reload the page.';return}
+  $('qrtext').textContent='Uploading your photo…';
+  const photo=file;
+  try{
+    const u=link||await upload(photo);
+    if(photo!==file||$('share').hidden)return;
+    link=u;$('qr').replaceChildren();
+    new QRCode($('qr'),{text:u,width:260,height:260,correctLevel:QRCode.CorrectLevel.M});
+    $('qrtext').textContent='Scan with your phone camera to get your photo';
+  }catch(e){$('qrtext').textContent='Could not upload: '+e.message}
+};
+$('close').onclick=()=>{$('share').hidden=true};
+$('setup').onclick=setup;
+$('print').onclick=()=>window.print();
 $('shoot').onclick=shoot;
 $('again').onclick=()=>{msg.textContent='';show(false);video.play()};
 $('retry').onclick=()=>start();
